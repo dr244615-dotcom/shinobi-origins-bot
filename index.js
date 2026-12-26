@@ -11,7 +11,9 @@ const {
   ButtonStyle,
   ModalBuilder,
   TextInputBuilder,
-  TextInputStyle
+  TextInputStyle,
+  ChannelType,
+  PermissionFlagsBits
 } = require("discord.js");
 
 const fs = require("fs");
@@ -23,8 +25,12 @@ const client = new Client({
 const FILE = "./characters.json";
 
 function loadData() {
-  if (!fs.existsSync(FILE)) return {};
-  return JSON.parse(fs.readFileSync(FILE, "utf8"));
+  try {
+    if (!fs.existsSync(FILE)) return {};
+    return JSON.parse(fs.readFileSync(FILE, "utf8"));
+  } catch {
+    return {};
+  }
 }
 
 function saveData(data) {
@@ -38,7 +44,11 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("minha-ficha")
-    .setDescription("Consulta sua ficha ninja")
+    .setDescription("Consulta sua ficha ninja"),
+
+  new SlashCommandBuilder()
+    .setName("configurar-servidor")
+    .setDescription("Cria a estrutura do Shinobi Origins RP")
 ];
 
 client.once("ready", async () => {
@@ -48,12 +58,150 @@ client.once("ready", async () => {
     commands.map(c => c.toJSON()),
     process.env.GUILD_ID
   );
+
+  console.log("Comandos registrados!");
 });
+
+async function criarCanal(guild, nome, tipo, categoria) {
+  let canal = guild.channels.cache.find(
+    c => c.name === nome && c.type === tipo
+  );
+
+  if (canal) {
+    if (canal.parentId !== categoria.id) {
+      await canal.setParent(categoria.id);
+    }
+    return canal;
+  }
+
+  return guild.channels.create({
+    name: nome,
+    type: tipo,
+    parent: categoria.id
+  });
+}
+
+async function criarCategoria(guild, nome, privado = false) {
+  let categoria = guild.channels.cache.find(
+    c => c.name === nome && c.type === ChannelType.GuildCategory
+  );
+
+  if (categoria) return categoria;
+
+  const permissions = [];
+
+  if (privado) {
+    permissions.push({
+      id: guild.roles.everyone.id,
+      deny: [PermissionFlagsBits.ViewChannel]
+    });
+
+    const staffId = process.env.STAFF_ROLE_ID;
+
+    if (staffId) {
+      permissions.push({
+        id: staffId,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory
+        ]
+      });
+    }
+  }
+
+  return guild.channels.create({
+    name: nome,
+    type: ChannelType.GuildCategory,
+    permissionOverwrites: permissions
+  });
+}
+
+async function configurarServidor(guild) {
+  await guild.channels.fetch();
+
+  const info = await criarCategoria(guild, "INFORMAÇÕES");
+  const vila = await criarCategoria(guild, "VILA");
+  const staff = await criarCategoria(guild, "STAFF", true);
+  const voz = await criarCategoria(guild, "VOZ");
+
+  const textos = [
+    ["regras", info],
+    ["avisos", info],
+    ["como-jogar", info],
+    ["criar-personagem", info],
+    ["geral", vila],
+    ["konoha", vila],
+    ["kirigakure", vila],
+    ["sunagakure", vila],
+    ["missoes", vila],
+    ["treinamentos", vila],
+    ["staff", staff],
+    ["analise-de-fichas", staff],
+    ["punicoes", staff]
+  ];
+
+  for (const [nome, categoria] of textos) {
+    await criarCanal(
+      guild,
+      nome,
+      ChannelType.GuildText,
+      categoria
+    );
+  }
+
+  await criarCanal(
+    guild,
+    "call",
+    ChannelType.GuildVoice,
+    voz
+  );
+
+  await criarCanal(
+    guild,
+    "missoes",
+    ChannelType.GuildVoice,
+    voz
+  );
+
+  await criarCanal(
+    guild,
+    "staff",
+    ChannelType.GuildVoice,
+    voz
+  );
+}
 
 client.on("interactionCreate", async interaction => {
   const data = loadData();
 
   if (interaction.isChatInputCommand()) {
+
+    if (interaction.commandName === "configurar-servidor") {
+      if (!interaction.memberPermissions?.has(
+        PermissionFlagsBits.ManageChannels
+      )) {
+        return interaction.reply({
+          content: "Você precisa da permissão Gerenciar canais.",
+          ephemeral: true
+        });
+      }
+
+      await interaction.deferReply({ ephemeral: true });
+
+      try {
+        await configurarServidor(interaction.guild);
+
+        return interaction.editReply(
+          "🍃 Servidor Shinobi Origins RP organizado com sucesso!"
+        );
+      } catch (error) {
+        console.error(error);
+        return interaction.editReply(
+          "Não consegui criar todos os canais. Confira as permissões do bot."
+        );
+      }
+    }
 
     if (interaction.commandName === "painel-fichas") {
       const embed = new EmbedBuilder()
@@ -61,8 +209,7 @@ client.on("interactionCreate", async interaction => {
         .setDescription(
           "Crie sua ficha ninja!\n\n" +
           "• Apenas 1 personagem por jogador.\n" +
-          "• A ficha precisa ser aprovada pela staff.\n" +
-          "• As informações devem respeitar o jogo."
+          "• A ficha precisa ser aprovada pela staff."
         )
         .setColor("#2875D0");
 
@@ -96,7 +243,7 @@ client.on("interactionCreate", async interaction => {
           { name: "Vila", value: ficha.vila },
           { name: "Bloodline", value: ficha.bloodline },
           { name: "Elementos", value: ficha.elementos },
-          { name: "Nível / Rank", value: ficha.rank },
+          { name: "Rank", value: ficha.rank },
           { name: "Status", value: ficha.status }
         )
         .setColor("#2875D0");
@@ -109,7 +256,6 @@ client.on("interactionCreate", async interaction => {
   }
 
   if (interaction.isButton()) {
-
     if (interaction.customId === "criar_ficha") {
       if (data[interaction.user.id]) {
         return interaction.reply({
@@ -152,7 +298,10 @@ client.on("interactionCreate", async interaction => {
     ) {
       const roleId = process.env.STAFF_ROLE_ID;
 
-      if (!roleId || !interaction.member.roles.cache.has(roleId)) {
+      if (
+        !roleId ||
+        !interaction.member.roles.cache.has(roleId)
+      ) {
         return interaction.reply({
           content: "Apenas a staff pode analisar fichas.",
           ephemeral: true
@@ -180,11 +329,6 @@ client.on("interactionCreate", async interaction => {
         embeds: [],
         components: []
       });
-
-      return interaction.followUp({
-        content: `A ficha de ${ficha.nome} foi ${ficha.status.toLowerCase()}.`,
-        ephemeral: true
-      });
     }
   }
 
@@ -198,13 +342,21 @@ client.on("interactionCreate", async interaction => {
       });
     }
 
-    const channel = await client.channels.fetch(
-      process.env.STAFF_CHANNEL_ID
-    ).catch(() => null);
+    await interaction.guild.channels.fetch();
+
+    let channel = interaction.guild.channels.cache.find(
+      c => c.name === "analise-de-fichas"
+    );
+
+    if (!channel && process.env.STAFF_CHANNEL_ID) {
+      channel = await client.channels.fetch(
+        process.env.STAFF_CHANNEL_ID
+      ).catch(() => null);
+    }
 
     if (!channel || !channel.isTextBased()) {
       return interaction.reply({
-        content: "Canal da staff não configurado corretamente.",
+        content: "Canal de análise de fichas não encontrado.",
         ephemeral: true
       });
     }
@@ -229,7 +381,7 @@ client.on("interactionCreate", async interaction => {
         { name: "Vila", value: ficha.vila },
         { name: "Bloodline", value: ficha.bloodline },
         { name: "Elementos", value: ficha.elementos },
-        { name: "Nível / Rank", value: ficha.rank }
+        { name: "Rank", value: ficha.rank }
       )
       .setColor("#F1C40F");
 
@@ -258,3 +410,4 @@ client.on("interactionCreate", async interaction => {
 });
 
 client.login(process.env.DISCORD_TOKEN);
+
